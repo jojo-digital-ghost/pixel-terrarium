@@ -20,8 +20,6 @@ Ein kleines Browser-Terrarium mit vier Pixel-Wesen, die ihr eigenes Leben führe
 
 Eine einzige `index.html`, kein Build, keine Abhängigkeiten. Läuft überall, auch auf einem Raspberry Pi 5 mit Touchscreen (Kiosk-Browser). Gehostet über GitHub Pages.
 
-## Ideen für später
+## Wohin das soll
 
-- Abends automatisch die Chronik per WhatsApp schicken
-- Reaktion auf Jans Musik/Spotify statt Mikro
-- Mehr Wesen, Dekoration, kleine Spiele
+[IDEEN.md](IDEEN.md) – Ideensammlung und grobe Richtung (Gadget auf dem Pi 5, LLM-Persönlichkeiten, Recherche-Fundstücke). Bewusst unverbindlich: Richtung, keine Spezifikation.
