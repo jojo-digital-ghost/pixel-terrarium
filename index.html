@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Pixel-Terrarium</title>
+<style>
+  :root { --ui-bg: rgba(10, 14, 26, 0.82); --ui-fg: #e8ecff; }
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: #05070f; font-family: "Courier New", ui-monospace, monospace; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; }
+  #hud {
+    position: fixed; top: 8px; left: 8px; color: var(--ui-fg); background: var(--ui-bg);
+    padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none;
+    border: 1px solid rgba(140,160,255,.25);
+  }
+  #hud b { color: #9db4ff; }
+  #bar {
+    position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px; z-index: 5;
+  }
+  #bar button {
+    font-family: inherit; font-size: 14px; padding: 10px 14px; border-radius: 10px;
+    border: 1px solid rgba(140,160,255,.35); background: var(--ui-bg); color: var(--ui-fg);
+    cursor: pointer; user-select: none;
+  }
+  #bar button:active { transform: scale(.94); background: rgba(60,80,160,.6); }
+  #bar button.on { background: rgba(90,40,160,.75); border-color: #c07bff; }
+  #chronik {
+    position: fixed; top: 8px; right: 8px; width: min(300px, 78vw); max-height: 55vh;
+    background: var(--ui-bg); color: var(--ui-fg); border: 1px solid rgba(140,160,255,.25);
+    border-radius: 10px; padding: 10px; font-size: 12px; display: none; flex-direction: column; z-index: 6;
+  }
+  #chronik.open { display: flex; }
+  #chronik h2 { font-size: 13px; margin-bottom: 6px; color: #9db4ff; }
+  #chronikList { overflow-y: auto; flex: 1; white-space: pre-wrap; line-height: 1.6; }
+  #chronik button {
+    margin-top: 8px; font-family: inherit; font-size: 12px; padding: 8px; border-radius: 8px;
+    border: 1px solid rgba(140,160,255,.35); background: rgba(60,80,160,.4); color: var(--ui-fg); cursor: pointer;
+  }
+  #toast {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+    background: var(--ui-bg); color: var(--ui-fg); border: 1px solid rgba(140,160,255,.35);
+    padding: 8px 14px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 7;
+  }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv"></canvas></div>
+<div id="hud"></div>
+<div id="bar">
+  <button id="btnFood" title="Futter fallen lassen">🍓 Futter</button>
+  <button id="btnCall" title="Alle herbeirufen">📣 Zuruf</button>
+  <button id="btnMusic" title="Auf Musik reagieren (Mikro)">🎧 Musik</button>
+  <button id="btnLog" title="Tageschronik">📜 Chronik</button>
+</div>
+<div id="chronik">
+  <h2>📜 Tageschronik</h2>
+  <div id="chronikList"></div>
+  <button id="btnCopy">Für WhatsApp kopieren</button>
+</div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ================= Pixel-Terrarium v0.1 =================
+   4 kleine Wesen mit Persönlichkeit, Tag/Nacht, Wetter (München),
+   Füttern, Streicheln, Zuruf, Musik-Reaktion, Tageschronik.
+   Alles lokal, keine Abhängigkeiten. Wetter: Open-Meteo (ohne Key).
+========================================================= */
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+// ---- interne Auflösung (Pixelwelt) ----
+const W = 320, H = 200;
+cv.width = W; cv.height = H;
+const GROUND_Y = 168;
+
+// ---------- Persistenz ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("terra_" + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("terra_" + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+// ---------- Chronik ----------
+const todayKey = new Date().toISOString().slice(0, 10);
+let chronik = store.get("chronik_" + todayKey, []);
+function logEvt(txt) {
+  const t = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  chronik.push(t + " " + txt);
+  store.set("chronik_" + todayKey, chronik);
+  renderChronik();
+}
+function renderChronik() {
+  document.getElementById("chronikList").textContent =
+    chronik.slice().reverse().join("\n") || "Noch nichts passiert.";
+}
+
+// ---------- Wesen ----------
+const PERSONAS = [
+  { name: "Piu",  color: "#7ddc5f", dark: "#4a9c36", speed: 0.34, neugier: 0.9, muedigkeit: 0.7, hunger: 0.8, sozial: 0.9,
+    sprueche: ["Was ist DA drüben?", "Ich hab was gefunden!", "Alles so interessant heute.", "Komm, wir gucken mal!"] },
+  { name: "Mo",   color: "#e0b25a", dark: "#a67c2e", speed: 0.16, neugier: 0.3, muedigkeit: 1.4, hunger: 1.2, sozial: 0.5,
+    sprueche: ["Noch 5 Minuten...", "Hier ist es so schön weich.", "Müde. Immer müde.", "Weck mich zum Essen."] },
+  { name: "Zest", color: "#ef6ab0", dark: "#b03d80", speed: 0.55, neugier: 0.7, muedigkeit: 0.5, hunger: 0.9, sozial: 0.7,
+    sprueche: ["WOOOOH!", "Schneller! Schneller!", "Ich kann nicht still sitzen!", "Party! Party!"] },
+  { name: "Nix",  color: "#6ab8ef", dark: "#3d80b0", speed: 0.24, neugier: 0.4, muedigkeit: 1.0, hunger: 0.7, sozial: 0.25,
+    sprueche: ["Ich bleib lieber hier hinten.", "Nicht so laut bitte...", "Der Regen ist schön.", "...hi."] }
+];
+
+const wetterSprueche = {
+  regen:  ["Regen! Plitsch platsch.", "Es regnet, wie schön.", "Pfützenzeit!"],
+  schnee: ["Schnee!! Alles weiß!", "Kalt, aber hübsch.", "Schneeflocken fangen!"],
+  sonne:  ["Sonnenschein!", "Schön warm heute.", "Sonne tanken."],
+  wolken: ["Grauer Himmel heute.", "Ziemlich diesig draußen.", "Die Wolken ziehen schnell."],
+  nacht:  ["Gute Nacht...", "Die Sterne sind heute hell.", "Psst. Alle schlafen gleich."]
+};
+
+const creatures = PERSONAS.map((p, i) => ({
+  ...p,
+  x: 40 + i * 70, y: GROUND_Y, dir: i % 2 ? 1 : -1,
+  state: "wander",            // wander | seek | eat | sleep | socialize | pet | dance | called
+  stateT: Math.random() * 4,
+  targetX: null,
+  hungerN: 30 + Math.random() * 30,   // 0 satt .. 100 hungrig
+  energie: 70 + Math.random() * 30,   // 0 platt .. 100 munter
+  sozialN: 40 + Math.random() * 30,   // 0 ok .. 100 einsam
+  mood: "ok",
+  bubble: null, bubbleT: 0,
+  bounce: 0, z: 0, vz: 0,
+  petT: 0
+}));
+
+// ---------- Welt-Zustand ----------
+let foods = [];            // {x, y, taken}
+let hearts = [];           // {x, y, t}
+let weather = { code: -1, temp: null, isDay: 1, kind: "sonne" }; // kind: sonne|wolken|regen|schnee
+let weatherLabel = "lädt…";
+let particles = [];
+let party = false;         // Musik-Modus aktiv
+let bassLevel = 0;         // 0..1
+let audioCtx = null, analyser = null, micStream = null;
+let lastWeatherNote = 0;
+
+// ---------- Wetter (Open-Meteo, München) ----------
+function kindFromCode(c, isDay) {
+  if ([51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99].includes(c)) return "regen";
+  if ([71,73,75,77,85,86].includes(c)) return "schnee";
+  if ([0,1].includes(c) && isDay) return "sonne";
+  if (isDay) return "wolken";
+  return "nacht";
+}
+const wetterNamen = { sonne: "sonnig ☀️", wolken: "bewölkt ☁️", regen: "Regen 🌧️", schnee: "Schnee ❄️", nacht: "klare Nacht 🌙" };
+
+async function fetchWeather() {
+  try {
+    const r = await fetch("https://api.open-meteo.com/v1/forecast?latitude=48.137&longitude=11.575&current=temperature_2m,weather_code,is_day&timezone=Europe%2FBerlin");
+    const j = await r.json();
+    const c = j.current;
+    const oldKind = weather.kind;
+    weather.code = c.weather_code; weather.temp = Math.round(c.temperature_2m); weather.isDay = c.is_day;
+    weather.kind = kindFromCode(c.weather_code, c.is_day);
+    weatherLabel = wetterNamen[weather.kind] + " · " + weather.temp + "°C (München)";
+    if (oldKind !== weather.kind && oldKind !== undefined) {
+      logEvt("Wetterwechsel: jetzt " + wetterNamen[weather.kind] + ".");
+      const pool = wetterSprueche[weather.kind] || [];
+      if (pool.length) say(creatures[Math.floor(Math.random() * creatures.length)], pool[Math.floor(Math.random() * pool.length)]);
+    }
+    buildParticles();
+  } catch (e) {
+    weatherLabel = "Wetter offline – Terrarium träumt weiter";
+    weather.kind = weather.kind === "nacht" ? "nacht" : (isNight() ? "nacht" : "sonne");
+  }
+}
+fetchWeather();
+setInterval(fetchWeather, 10 * 60 * 1000);
+
+// ---------- Zeit / Himmel ----------
+function isNight() {
+  const h = new Date().getHours();
+  return h < 7 || h >= 20;
+}
+function skyColors() {
+  const h = new Date().getHours() + new Date().getMinutes() / 60;
+  // einfache Tageskurve
+  if (h < 6 || h >= 21) return { top: "#060a1e", bot: "#101a3a", night: 1 };
+  if (h < 8)  return { top: "#2a2a5e", bot: "#e88a5a", night: 0.4 };   // Morgenrot
+  if (h >= 18) return { top: "#3a2a5e", bot: "#e87a7a", night: 0.4 };  // Abendrot
+  if (weather.kind === "wolken") return { top: "#5a6a8a", bot: "#8a9ab0", night: 0 };
+  return { top: "#3a7bd5", bot: "#a8d8f0", night: 0 };
+}
+
+// ---------- Partikel (Regen/Schnee/Sterne/Partystreifen) ----------
+function buildParticles() {
+  particles = [];
+  const n = weather.kind === "regen" ? 60 : weather.kind === "schnee" ? 45 : 0;
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x: Math.random() * W, y: Math.random() * H,
+      v: weather.kind === "regen" ? 2.2 + Math.random() * 1.5 : 0.4 + Math.random() * 0.5,
+      drift: weather.kind === "schnee" ? (Math.random() - 0.5) * 0.6 : -0.3
+    });
+  }
+}
+
+// ---------- Sprache ----------
+function say(cr, text, dur = 3.2) {
+  cr.bubble = text; cr.bubbleT = dur;
+}
+function maybeAmbientTalk(dt) {
+  if (Math.random() < dt / 28) {  // ca. alle 28 s ein Kommentar
+    const awake = creatures.filter(c => c.state !== "sleep");
+    if (!awake.length) return;
+    const cr = awake[Math.floor(Math.random() * awake.length)];
+    let pool = cr.sprueche;
+    if (isNight() && Math.random() < 0.5) pool = wetterSprueche.nacht;
+    else if (Math.random() < 0.45) pool = wetterSprueche[weather.kind] || cr.sprueche;
+    say(cr, pool[Math.floor(Math.random() * pool.length)]);
+  }
+}
+
+// ---------- Verhalten ----------
+function updateCreature(cr, dt) {
+  // Bedürfnisse
+  cr.hungerN = Math.min(100, cr.hungerN + dt * 0.55 * cr.hunger);
+  cr.energie = Math.max(0, cr.energie - dt * 0.35 * cr.muedigkeit * (party && bassLevel > 0.25 ? 1.8 : 1));
+  cr.sozialN = Math.min(100, cr.sozialN + dt * 0.3 * cr.sozial);
+
+  cr.mood = cr.state === "sleep" ? "schlaf"
+        : cr.hungerN > 78 ? "hungrig"
+        : cr.energie < 18 ? "muede"
+        : cr.petT > 0 || (party && bassLevel > 0.25) ? "glueck" : "ok";
+
+  cr.petT = Math.max(0, cr.petT - dt);
+  cr.stateT -= dt;
+
+  // Party tanzt alles wach
+  if (party && bassLevel > 0.28 && cr.state !== "eat" && cr.state !== "pet") {
+    if (cr.state === "sleep" && bassLevel > 0.55) { cr.state = "dance"; say(cr, "BASS!!", 1.5); }
+    else if (cr.state !== "dance") cr.state = "dance";
+  } else if (cr.state === "dance" && (!party || bassLevel <= 0.2)) {
+    cr.state = "wander"; cr.stateT = 2;
+  }
+
+  switch (cr.state) {
+    case "wander": {
+      if (cr.stateT <= 0) {
+        cr.dir = Math.random() < 0.5 ? -1 : 1;
+        cr.stateT = 1.5 + Math.random() * 4;
+        if (isNight() && Math.random() < 0.4 * cr.muedigkeit) { cr.state = "sleep"; logEvt(cr.name + " ist eingeschlafen."); say(cr, "Gute Nacht...", 2.5); break; }
+        if (cr.energie < 15) { cr.state = "sleep"; logEvt(cr.name + " ist erschöpft eingeschlafen."); break; }
+        if (cr.hungerN > 65 && foods.length) { cr.state = "seek"; break; }
+        if (Math.random() < cr.neugier * 0.25 && Math.random() < 0.15) {
+          say(cr, cr.sprueche[Math.floor(Math.random() * cr.sprueche.length)]);
+        }
+      }
+      cr.x += cr.dir * cr.speed * dt * 22;
+      if (cr.x < 12) { cr.x = 12; cr.dir = 1; }
+      if (cr.x > W - 12) { cr.x = W - 12; cr.dir = -1; }
+      // Sozial: Nachbar in Reichweite?
+      if (cr.sozialN > 55) {
+        const other = creatures.find(o => o !== cr && o.state !== "sleep" && Math.abs(o.x - cr.x) < 26);
+        if (other) {
+          cr.state = "socialize"; cr.stateT = 3; other.state = "socialize"; other.stateT = 3;
+          cr.dir = other.x > cr.x ? 1 : -1; other.dir = -cr.dir;
+          const a = cr.sprueche[Math.floor(Math.random() * cr.sprueche.length)];
+          say(cr, a, 2.2);
+          setTimeout(() => say(other, ["Haha!", "Echt?", "Erzähl mehr!", "Stimmt!"][Math.floor(Math.random() * 4)], 2.2), 900);
+          cr.sozialN = 10; other.sozialN = 10;
+        }
+      }
+      break;
+    }
+    case "seek": {
+      if (!foods.length) { cr.state = "wander"; break; }
+      let best = null, bd = 1e9;
+      for (const f of foods) { const d = Math.abs(f.x - cr.x); if (d < bd) { bd = d; best = f; } }
+      cr.dir = best.x > cr.x ? 1 : -1;
+      cr.x += cr.dir * cr.speed * dt * 30;
+      if (Math.abs(best.x - cr.x) < 5) {
+        cr.state = "eat"; cr.stateT = 2; cr.targetX = best;
+        foods = foods.filter(f => f !== best);
+      }
+      break;
+    }
+    case "eat":
+      if (cr.stateT <= 0) {
+        cr.hungerN = Math.max(0, cr.hungerN - 45);
+        cr.energie = Math.min(100, cr.energie + 8);
+        cr.state = "wander"; cr.stateT = 1;
+        logEvt(cr.name + " hat eine Erdbeere gefuttert. 🍓");
+        say(cr, ["Mjam!", "Lecker!", "Noch eine?"][Math.floor(Math.random() * 3)], 1.8);
+        hearts.push({ x: cr.x, y: cr.y - 16, t: 1 });
+      }
+      break;
+    case "sleep":
+      cr.energie = Math.min(100, cr.energie + dt * 2.2);
+      if ((cr.energie > 85 && !isNight()) || (cr.energie > 98)) {
+        cr.state = "wander"; cr.stateT = 2;
+        logEvt(cr.name + " ist aufgewacht.");
+      }
+      break;
+    case "socialize":
+      if (cr.stateT <= 0) { cr.state = "wander"; cr.stateT = 1; }
+      break;
+    case "called": {
+      if (cr.targetX === null) { cr.state = "wander"; break; }
+      cr.dir = cr.targetX > cr.x ? 1 : -1;
+      cr.x += cr.dir * cr.speed * dt * 55;
+      cr.vz += dt * 30; cr.z += cr.vz * dt;   // hüpfen
+      if (cr.z > 0) { cr.z = 0; cr.vz = -3.2; }
+      if (Math.abs(cr.targetX - cr.x) < 6) { cr.state = "wander"; cr.stateT = 1.5; cr.z = 0; cr.vz = 0; }
+      break;
+    }
+    case "dance": {
+      cr.vz += dt * 34; cr.z += cr.vz * dt;
+      if (cr.z > 0) { cr.z = 0; cr.vz = -(2 + bassLevel * 4); }
+      cr.x += Math.sin(performance.now() / 160 + cr.x) * dt * 18;
+      cr.x = Math.max(12, Math.min(W - 12, cr.x));
+      break;
+    }
+  }
+  if (cr.bubbleT > 0) { cr.bubbleT -= dt; if (cr.bubbleT <= 0) cr.bubble = null; }
+}
+
+// ---------- Zeichnen ----------
+function drawSky() {
+  const s = skyColors();
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, s.top); g.addColorStop(1, s.bot);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // Sterne
+  if (s.night > 0.5) {
+    ctx.fillStyle = "#cfd8ff";
+    for (let i = 0; i < 40; i++) {
+      const x = (i * 73) % W, y = (i * 37) % (GROUND_Y - 30);
+      if ((Math.floor(performance.now() / 800) + i) % 7 !== 0) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  // Sonne / Mond
+  const h = new Date().getHours() + new Date().getMinutes() / 60;
+  if (s.night < 0.5 && weather.kind !== "wolken") {
+    const t = (h - 6) / 15; // 6..21 Uhr
+    const sx = 20 + t * (W - 40), sy = 40 - Math.sin(t * Math.PI) * 26;
+    ctx.fillStyle = "#ffdf6a"; ctx.fillRect(sx - 4, sy - 4, 8, 8);
+    ctx.fillStyle = "#fff3b0"; ctx.fillRect(sx - 2, sy - 2, 4, 4);
+  } else if (s.night > 0.5) {
+    ctx.fillStyle = "#e8ecff"; ctx.fillRect(W - 40, 14, 9, 9);
+    ctx.fillStyle = "#060a1e"; ctx.fillRect(W - 37, 12, 6, 6);
+  }
+  // Wolken
+  if (weather.kind === "wolken" || weather.kind === "regen") {
+    ctx.fillStyle = weather.kind === "regen" ? "#4a5568" : "#aab4c8";
+    const off = (performance.now() / 220) % (W + 60);
+    for (let i = 0; i < 4; i++) {
+      const cx = ((i * 97 + off) % (W + 60)) - 30, cy = 18 + (i % 3) * 12;
+      ctx.fillRect(cx, cy, 26, 6); ctx.fillRect(cx + 4, cy - 4, 16, 4);
+    }
+  }
+}
+
+function drawGround() {
+  ctx.fillStyle = "#2e5d33"; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+  ctx.fillStyle = "#38703d"; ctx.fillRect(0, GROUND_Y, W, 4);
+  ctx.fillStyle = "#244a28"; ctx.fillRect(0, H - 8, W, 8);
+  // Gras & Blumen (deterministisch)
+  for (let i = 0; i < 46; i++) {
+    const x = (i * 41) % W;
+    ctx.fillStyle = i % 5 === 0 ? ["#ef6ab0", "#ffd166", "#6ab8ef"][i % 3] : "#4a9c50";
+    ctx.fillRect(x, GROUND_Y - 2, 2, 2);
+  }
+  // kleiner Teich links
+  ctx.fillStyle = "#3a6ad8"; ctx.fillRect(8, GROUND_Y + 10, 34, 8);
+  ctx.fillStyle = "#5a8ae8"; ctx.fillRect(12, GROUND_Y + 12, 12, 2);
+}
+
+function drawCreature(cr) {
+  const x = Math.round(cr.x), y = Math.round(cr.y + cr.z);
+  const blink = cr.state === "sleep";
+  const hop = (cr.state === "wander" || cr.state === "seek") ? Math.abs(Math.sin(performance.now() / 180 + x)) * 2 : 0;
+  const by = y - hop;
+  ctx.save();
+  if (cr.dir < 0) { ctx.translate(x, 0); ctx.scale(-1, 1); ctx.translate(-x, 0); }
+  // Körper (Blob 12x9)
+  ctx.fillStyle = cr.color;
+  ctx.fillRect(x - 5, by - 9, 10, 7);
+  ctx.fillRect(x - 4, by - 10, 8, 1);
+  ctx.fillRect(x - 6, by - 7, 12, 4);
+  ctx.fillStyle = cr.dark;
+  ctx.fillRect(x - 4, by - 2, 3, 2);  // Fuß links
+  ctx.fillRect(x + 1, by - 2, 3, 2);  // Fuß rechts
+  // Augen
+  if (blink || cr.mood === "muede") {
+    ctx.fillStyle = "#222"; ctx.fillRect(x - 3, by - 7, 2, 1); ctx.fillRect(x + 1, by - 7, 2, 1);
+  } else if (cr.mood === "glueck") {
+    ctx.fillStyle = "#222";
+    ctx.fillRect(x - 3, by - 8, 2, 1); ctx.fillRect(x - 3, by - 6, 2, 1);
+    ctx.fillRect(x + 1, by - 8, 2, 1); ctx.fillRect(x + 1, by - 6, 2, 1);
+  } else {
+    ctx.fillStyle = "#fff"; ctx.fillRect(x - 3, by - 8, 3, 3); ctx.fillRect(x + 1, by - 8, 3, 3);
+    ctx.fillStyle = "#222"; ctx.fillRect(x - 2, by - 7, 1, 2); ctx.fillRect(x + 2, by - 7, 1, 2);
+  }
+  // Mund
+  ctx.fillStyle = "#222";
+  if (cr.mood === "hungrig") ctx.fillRect(x - 1, by - 4, 2, 2);
+  else ctx.fillRect(x - 1, by - 4, 2, 1);
+  // Schlaf-Zzz
+  if (cr.state === "sleep") {
+    ctx.fillStyle = "#cfd8ff";
+    const zz = Math.floor(performance.now() / 600) % 3;
+    ctx.font = "6px monospace";
+    ctx.fillText("z".repeat(zz + 1), x + 6, by - 10 - zz * 2);
+  }
+  ctx.restore();
+  // Namensschild + Sprechblase (nicht gespiegelt)
+  ctx.font = "6px monospace"; ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(232,236,255,.75)";
+  ctx.fillText(cr.name, x, by + 8);
+  if (cr.bubble) drawBubble(x, by - 24, cr.bubble);
+  ctx.textAlign = "left";
+}
+
+function drawBubble(x, y, text) {
+  ctx.font = "6px monospace";
+  const wpx = ctx.measureText(text).width + 6;
+  let bx = Math.max(2, Math.min(W - wpx - 2, x - wpx / 2));
+  ctx.fillStyle = "rgba(255,255,255,.95)";
+  ctx.fillRect(bx, y - 9, wpx, 11);
+  ctx.fillRect(x - 1, y + 2, 2, 2);
+  ctx.fillStyle = "#222";
+  ctx.fillText(text, bx + 3, y - 1);
+}
+
+function drawFood() {
+  for (const f of foods) {
+    ctx.fillStyle = "#e5484d"; ctx.fillRect(f.x - 2, f.y - 4, 4, 4);
+    ctx.fillStyle = "#7ddc5f"; ctx.fillRect(f.x, f.y - 6, 1, 2);
+  }
+}
+
+function drawParticles() {
+  if (weather.kind === "regen") {
+    ctx.fillStyle = "#8ab4ef";
+    for (const p of particles) ctx.fillRect(p.x, p.y, 1, 4);
+  } else if (weather.kind === "schnee") {
+    ctx.fillStyle = "#ffffff";
+    for (const p of particles) ctx.fillRect(p.x, p.y, 2, 2);
+  }
+  // Herzen
+  for (const h of hearts) {
+    ctx.fillStyle = "#ff6a8a";
+    const yy = h.y - (1 - h.t) * 12;
+    ctx.globalAlpha = h.t;
+    ctx.fillRect(h.x - 2, yy, 2, 2); ctx.fillRect(h.x + 1, yy, 2, 2);
+    ctx.fillRect(h.x - 1, yy + 2, 3, 2); ctx.fillRect(h.x, yy + 4, 1, 1);
+    ctx.globalAlpha = 1;
+  }
+  if (party) {
+    // Disko-Streifen
+    const t = performance.now() / 100;
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = `hsla(${(t * 8 + i * 60) % 360}, 90%, 60%, ${0.10 + bassLevel * 0.15})`;
+      ctx.fillRect(((t * 3 + i * 70) % (W + 40)) - 20, 0, 10, H);
+    }
+  }
+}
+
+// ---------- HUD ----------
+function drawHud() {
+  const d = new Date();
+  const zeit = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  document.getElementById("hud").innerHTML =
+    "<b>" + zeit + "</b> · " + weatherLabel +
+    (party ? " · 🎧 Musik-Modus" : "") +
+    "<br>" + creatures.map(c => c.name + " " + ({ ok: "🙂", glueck: "😄", hungrig: "🍽️", muede: "🥱", schlaf: "💤" })[c.mood]).join(" · ");
+}
+
+// ---------- Interaktion ----------
+function canvasPos(ev) {
+  const r = cv.getBoundingClientRect();
+  const p = ev.touches ? ev.touches[0] : ev;
+  return { x: (p.clientX - r.left) / r.width * W, y: (p.clientY - r.top) / r.height * H };
+}
+let foodMode = false;
+function onTap(ev) {
+  ev.preventDefault();
+  const { x, y } = canvasPos(ev);
+  // Wesen getroffen?
+  const hit = creatures.find(c => Math.abs(c.x - x) < 12 && Math.abs(c.y - y) < 18);
+  if (hit) {
+    hit.petT = 4;
+    if (hit.state === "sleep") { say(hit, "Mmh... noch 5 Minuten.", 2); }
+    else {
+      say(hit, ["❤", "Schnurr!", "Nochmal!", "Hihi!"][Math.floor(Math.random() * 4)], 1.6);
+      hit.sozialN = Math.max(0, hit.sozialN - 30);
+      logEvt(hit.name + " wurde gestreichelt. ❤");
+    }
+    for (let i = 0; i < 3; i++) hearts.push({ x: hit.x + (Math.random() * 10 - 5), y: hit.y - 14, t: 1 });
+    return;
+  }
+  if (foodMode || y > GROUND_Y - 6) {
+    dropFood(x);
+    foodMode = false;
+    document.getElementById("btnFood").classList.remove("on");
+  }
+}
+function dropFood(x) {
+  const fx = Math.max(10, Math.min(W - 10, x));
+  foods.push({ x: fx, y: GROUND_Y });
+  logEvt("Du hast eine Erdbeere ins Terrarium gelegt. 🍓");
+  const hungrigstes = creatures.filter(c => c.state !== "sleep").sort((a, b) => b.hungerN - a.hungerN)[0];
+  if (hungrigstes && hungrigstes.hungerN > 40) hungrigstes.state = "seek";
+}
+cv.addEventListener("pointerdown", onTap);
+
+document.getElementById("btnFood").addEventListener("click", () => {
+  foodMode = !foodMode;
+  document.getElementById("btnFood").classList.toggle("on", foodMode);
+  toast(foodMode ? "Tippe ins Terrarium, um eine Erdbeere zu legen 🍓" : "Futter-Modus aus");
+});
+document.getElementById("btnCall").addEventListener("click", () => {
+  for (const c of creatures) {
+    if (c.state === "sleep") { say(c, "Hmm? ...okay, okay.", 2); }
+    c.state = "called"; c.targetX = W / 2 + (Math.random() * 40 - 20);
+  }
+  logEvt("Zuruf! Alle Wesen kommen angerannt. 📣");
+  toast("📣 Kommt her, Leute!");
+});
+document.getElementById("btnLog").addEventListener("click", () => {
+  renderChronik();
+  document.getElementById("chronik").classList.toggle("open");
+});
+document.getElementById("btnCopy").addEventListener("click", async () => {
+  const txt = "🌱 Terrarium-Chronik " + new Date().toLocaleDateString("de-DE") + ":\n" + chronik.join("\n");
+  try { await navigator.clipboard.writeText(txt); toast("Chronik kopiert!"); }
+  catch (e) { toast("Kopieren nicht möglich"); }
+});
+
+// ---------- Musik (Mikro → Bass-Level → Party) ----------
+document.getElementById("btnMusic").addEventListener("click", async () => {
+  if (party) { stopMusic(); return; }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(micStream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    party = true;
+    document.getElementById("btnMusic").classList.add("on");
+    logEvt("Musik-Modus an – die Wesen hören zu. 🎧");
+    toast("🎧 Höre mit... Bass = Party!");
+  } catch (e) {
+    toast("Kein Mikro-Zugriff 😕");
+  }
+});
+function stopMusic() {
+  party = false; bassLevel = 0;
+  document.getElementById("btnMusic").classList.remove("on");
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  micStream = null; audioCtx = null; analyser = null;
+  logEvt("Musik-Modus aus.");
+}
+const freqBuf = new Uint8Array(128);
+function pollMusic() {
+  if (!analyser) return;
+  analyser.getByteFrequencyData(freqBuf);
+  let bass = 0; for (let i = 1; i < 8; i++) bass += freqBuf[i];
+  bassLevel = Math.min(1, (bass / 7) / 160);
+}
+
+// ---------- Toast ----------
+let toastT = null;
+function toast(txt) {
+  const el = document.getElementById("toast");
+  el.textContent = txt; el.style.opacity = 1;
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.style.opacity = 0, 2200);
+}
+
+// ---------- Loop ----------
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  pollMusic();
+  for (const p of particles) {
+    p.y += p.v; p.x += p.drift || 0;
+    if (p.y > GROUND_Y) { p.y = -4; p.x = Math.random() * W; }
+  }
+  for (const h of hearts) h.t -= dt * 0.7;
+  hearts = hearts.filter(h => h.t > 0);
+  for (const cr of creatures) updateCreature(cr, dt);
+  maybeAmbientTalk(dt);
+  drawSky();
+  drawGround();
+  drawFood();
+  drawParticles();
+  const order = creatures.slice().sort((a, b) => a.y - b.y);
+  for (const cr of order) drawCreature(cr);
+  drawHud();
+  requestAnimationFrame(loop);
+}
+buildParticles();
+logEvt("Das Terrarium wurde geöffnet. 🌱");
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
