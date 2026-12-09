@@ -431,6 +431,7 @@ function drawBubble(x, y, text) {
   ctx.fillRect(bx, y - 9, wpx, 11);
   ctx.fillRect(x - 1, y + 2, 2, 2);
   ctx.fillStyle = "#222";
+  ctx.textAlign = "left";
   ctx.fillText(text, bx + 3, y - 1);
 }
 
