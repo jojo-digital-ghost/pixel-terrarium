@@ -137,7 +137,7 @@ const creatures = PERSONAS.map((p, i) => ({
 // ---------- Welt-Zustand ----------
 let foods = [];            // {x, y, taken}
 let hearts = [];           // {x, y, t}
-let weather = { code: -1, temp: null, isDay: 1, kind: "sonne" }; // kind: sonne|wolken|regen|schnee
+let weather = { code: -1, temp: null, isDay: 1, kind: null }; // kind: sonne|wolken|regen|schnee|nacht
 let weatherLabel = "lädt…";
 let particles = [];
 let party = false;         // Musik-Modus aktiv
@@ -164,7 +164,7 @@ async function fetchWeather() {
     weather.code = c.weather_code; weather.temp = Math.round(c.temperature_2m); weather.isDay = c.is_day;
     weather.kind = kindFromCode(c.weather_code, c.is_day);
     weatherLabel = wetterNamen[weather.kind] + " · " + weather.temp + "°C (München)";
-    if (oldKind !== weather.kind && oldKind !== undefined) {
+    if (oldKind && oldKind !== weather.kind) {
       logEvt("Wetterwechsel: jetzt " + wetterNamen[weather.kind] + ".");
       const pool = wetterSprueche[weather.kind] || [];
       if (pool.length) say(creatures[Math.floor(Math.random() * creatures.length)], pool[Math.floor(Math.random() * pool.length)]);
@@ -250,7 +250,7 @@ function updateCreature(cr, dt) {
       if (cr.stateT <= 0) {
         cr.dir = Math.random() < 0.5 ? -1 : 1;
         cr.stateT = 1.5 + Math.random() * 4;
-        if (isNight() && Math.random() < 0.4 * cr.muedigkeit) { cr.state = "sleep"; logEvt(cr.name + " ist eingeschlafen."); say(cr, "Gute Nacht...", 2.5); break; }
+        if (isNight() && cr.energie < 60 && Math.random() < 0.5 * cr.muedigkeit) { cr.state = "sleep"; logEvt(cr.name + " ist eingeschlafen."); say(cr, "Gute Nacht...", 2.5); break; }
         if (cr.energie < 15) { cr.state = "sleep"; logEvt(cr.name + " ist erschöpft eingeschlafen."); break; }
         if (cr.hungerN > 65 && foods.length) { cr.state = "seek"; break; }
         if (Math.random() < cr.neugier * 0.25 && Math.random() < 0.15) {
